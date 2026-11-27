@@ -63,16 +63,20 @@ enum HeaderGenerator {
     }
 
     /// Bundle many headers into a directory and return the folder URL.
-    static func writeAll(_ classes: [ClassDump]) throws -> URL {
+    /// Streams one class at a time so memory stays flat.
+    static func writeAll(names: [String]) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BreakDumperHeaders-\(Int(Date().timeIntervalSince1970))",
                                     isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        for c in classes {
-            let safe = c.name.replacingOccurrences(of: "/", with: "_")
-            let url = dir.appendingPathComponent("\(safe).h")
-            try header(for: c).write(to: url, atomically: true, encoding: .utf8)
+        for name in names {
+            autoreleasepool {
+                guard let c = RuntimeScanner.detail(for: name) else { return }
+                let safe = c.name.replacingOccurrences(of: "/", with: "_")
+                let url = dir.appendingPathComponent("\(safe).h")
+                try? header(for: c).write(to: url, atomically: true, encoding: .utf8)
+            }
         }
         return dir
     }

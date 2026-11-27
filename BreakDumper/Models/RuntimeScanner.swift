@@ -2,9 +2,13 @@
 //  RuntimeScanner.swift
 //  BreakDumper
 //
-//  Enumerates every Objective-C class live in the current process via the
-//  runtime C API and flattens each into a ClassDump value. Groups results
-//  by the Mach-O image (framework/dylib) each class lives in.
+//  Two-tier scanning:
+//   - scanSummaries(): cheap pass over every class (name, image, method
+//     counts). Small memory, fast, safe to run at launch.
+//   - detail(for:): full dump of ONE class, built on demand.
+//
+//  This avoids building the entire full model in RAM on launch, which is
+//  what gets the process killed (jetsam) on a real device.
 //
 
 import Foundation
@@ -13,61 +17,73 @@ import MachO
 
 enum RuntimeScanner {
 
-    private static let systemPathPrefixes = [
-        "/System/Library/",
-        "/usr/lib/",
-        "/System/iOSSupport/",
-        "/private/preboot/"
-    ]
-
     private static let systemImageDirs = [
         "/usr/lib/",
         "/System/Library/",
         "/System/iOSSupport/"
     ]
 
-    // MARK: - Public
+    // MARK: - Summary scan (launch-safe)
 
-    /// Full scan. `includeSystem == false` drops classes that live in system images.
-    static func scan(includeSystem: Bool) -> [ClassDump] {
+    static func scanSummaries(includeSystem: Bool) -> [ClassSummary] {
         let count = objc_getClassList(nil, 0)
         guard count > 0 else { return [] }
 
         let buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: Int(count))
         defer { buffer.deallocate() }
-        let autoreleasing = AutoreleasingUnsafeMutablePointer<AnyClass>(buffer)
-        let real = objc_getClassList(autoreleasing, count)
+        let real = objc_getClassList(AutoreleasingUnsafeMutablePointer<AnyClass>(buffer), count)
 
-        var classes: [ClassDump] = []
-        classes.reserveCapacity(Int(real))
+        var out: [ClassSummary] = []
+        out.reserveCapacity(Int(real))
 
         for i in 0..<Int(real) {
-            let cls: AnyClass = buffer[i]
-            let image = imagePath(for: cls)
-            let system = isSystem(image)
-            if !includeSystem && system { continue }
-            classes.append(dump(cls, image: image, isSystem: system))
+            autoreleasepool {
+                let cls: AnyClass = buffer[i]
+                let image = imagePath(for: cls)
+                let system = isSystem(image)
+                if !includeSystem && system { return }
+
+                let superName = class_getSuperclass(cls).map { NSStringFromClass($0) }
+                out.append(ClassSummary(
+                    name: NSStringFromClass(cls),
+                    superclassName: superName,
+                    imagePath: image,
+                    bundleName: displayName(for: image),
+                    isSystem: system,
+                    instanceMethodCount: countMethods(cls, classMethods: false),
+                    classMethodCount: countMethods(cls, classMethods: true)
+                ))
+            }
         }
-        return classes.sorted { $0.name < $1.name }
+        return out.sorted { $0.name < $1.name }
     }
 
-    /// Group a flat class list into framework buckets, sorted by name.
-    static func group(_ classes: [ClassDump]) -> [FrameworkDump] {
-        var buckets: [String: [ClassDump]] = [:]
+    static func groupSummaries(_ classes: [ClassSummary]) -> [FrameworkSummary] {
+        var buckets: [String: [ClassSummary]] = [:]
         var systemByPath: [String: Bool] = [:]
         for c in classes {
             buckets[c.imagePath, default: []].append(c)
             systemByPath[c.imagePath] = c.isSystem
         }
         return buckets.map { path, list in
-            FrameworkDump(
+            FrameworkSummary(
                 imagePath: path,
                 displayName: displayName(for: path),
                 isSystem: systemByPath[path] ?? false,
-                classes: list.sorted { $0.name < $1.name }
+                classes: list
             )
         }
         .sorted { $0.displayName.lowercased() < $1.displayName.lowercased() }
+    }
+
+    // MARK: - Full detail (on demand, one class)
+
+    static func detail(for name: String) -> ClassDump? {
+        guard let cls = NSClassFromString(name) else { return nil }
+        return autoreleasepool { () -> ClassDump in
+            let image = imagePath(for: cls)
+            return dumpClass(cls, image: image, isSystem: isSystem(image))
+        }
     }
 
     // MARK: - Image helpers
@@ -91,9 +107,20 @@ enum RuntimeScanner {
         return last
     }
 
-    // MARK: - Per-class dump
+    // MARK: - Method counting (cheap, no strings)
 
-    private static func dump(_ cls: AnyClass, image: String, isSystem: Bool) -> ClassDump {
+    private static func countMethods(_ cls: AnyClass, classMethods: Bool) -> Int {
+        let target: AnyClass? = classMethods ? object_getClass(cls) : cls
+        guard let t = target else { return 0 }
+        var c: UInt32 = 0
+        guard let list = class_copyMethodList(t, &c) else { return 0 }
+        free(list)
+        return Int(c)
+    }
+
+    // MARK: - Per-class dump (full)
+
+    private static func dumpClass(_ cls: AnyClass, image: String, isSystem: Bool) -> ClassDump {
         let superName = class_getSuperclass(cls).map { NSStringFromClass($0) }
         return ClassDump(
             name: NSStringFromClass(cls),
@@ -197,7 +224,6 @@ enum RuntimeScanner {
 // MARK: - Live bridge for superclass walks
 
 enum RuntimeBridge {
-    /// Walk the live superclass chain for a class name, root-first.
     static func superclassChain(of name: String) -> [String] {
         guard let cls = NSClassFromString(name) else { return [name] }
         var chain: [String] = []

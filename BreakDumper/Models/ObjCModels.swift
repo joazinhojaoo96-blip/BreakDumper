@@ -2,14 +2,16 @@
 //  ObjCModels.swift
 //  BreakDumper
 //
-//  Codable data model for a full runtime snapshot. Everything the runtime
-//  scanners produce is plain value types so it can be encoded to JSON,
-//  filtered, sorted, and diffed without touching live ObjC objects.
+//  Data model. Two tiers:
+//   - ClassSummary: cheap list entry (name, image, method counts). Safe to
+//     build for thousands of classes at launch with tiny memory.
+//   - ClassDump: full detail (ivars, properties, methods, protocols) built
+//     lazily for a single class on demand, or streamed during export.
 //
 
 import Foundation
 
-// MARK: - Leaf nodes
+// MARK: - Leaf nodes (full detail)
 
 struct IvarDump: Codable, Hashable, Identifiable {
     var id: String { name }
@@ -41,7 +43,30 @@ struct ProtocolDump: Codable, Hashable, Identifiable {
     let inherited: [String]
 }
 
-// MARK: - Class
+// MARK: - Cheap summary (list entry)
+
+struct ClassSummary: Codable, Hashable, Identifiable {
+    var id: String { name }
+    let name: String
+    let superclassName: String?
+    let imagePath: String
+    let bundleName: String
+    let isSystem: Bool
+    let instanceMethodCount: Int
+    let classMethodCount: Int
+
+    var methodCount: Int { instanceMethodCount + classMethodCount }
+}
+
+struct FrameworkSummary: Codable, Identifiable {
+    var id: String { imagePath }
+    let imagePath: String
+    let displayName: String
+    let isSystem: Bool
+    let classes: [ClassSummary]
+}
+
+// MARK: - Full detail (one class)
 
 struct ClassDump: Codable, Hashable, Identifiable {
     var id: String { name }
@@ -58,30 +83,15 @@ struct ClassDump: Codable, Hashable, Identifiable {
     let classMethods: [MethodDump]
 
     var methodCount: Int { instanceMethods.count + classMethods.count }
-    var isEmpty: Bool { ivars.isEmpty && properties.isEmpty && methodCount == 0 }
-
-    /// Walks the live superclass chain and returns names root-first.
     var superclassChain: [String] { RuntimeBridge.superclassChain(of: name) }
 }
 
-// MARK: - Framework grouping
+// MARK: - Export metadata
 
-struct FrameworkDump: Codable, Identifiable {
-    var id: String { imagePath }
-    let imagePath: String
-    let displayName: String
-    let isSystem: Bool
-    let classes: [ClassDump]
-}
-
-// MARK: - Snapshot
-
-struct DumpSnapshot: Codable {
+struct DumpMeta: Codable {
     let generatedAt: Date
     let deviceModel: String
     let osVersion: String
     let includeSystem: Bool
     let totalClasses: Int
-    let totalMethods: Int
-    let frameworks: [FrameworkDump]
 }

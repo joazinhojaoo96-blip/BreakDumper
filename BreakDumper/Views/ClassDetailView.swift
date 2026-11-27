@@ -2,15 +2,18 @@
 //  ClassDetailView.swift
 //  BreakDumper
 //
-//  Full detail for a single class: metadata, superclass chain, protocols,
-//  ivars, properties, and both method lists. Header export lives here.
+//  Detail for one class. The row summary is shown instantly; the heavy
+//  fields (ivars/properties/methods/protocols) load lazily on demand.
 //
 
 import SwiftUI
 
 struct ClassDetailView: View {
-    let cls: ClassDump
+    let summary: ClassSummary
 
+    @EnvironmentObject private var store: DumpStore
+    @State private var detail: ClassDump?
+    @State private var isLoading = true
     @State private var segment: Segment = .info
     @State private var showHeader = false
 
@@ -41,20 +44,28 @@ struct ClassDetailView: View {
             }
             .listStyle(.insetGrouped)
         }
-        .navigationTitle(cls.name)
+        .navigationTitle(summary.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { showHeader = true } label: {
                     Image(systemName: "chevron.left.forwardslash.chevron.right")
                 }
+                .disabled(detail == nil)
             }
         }
         .sheet(isPresented: $showHeader) {
-            NavigationStack {
-                HeaderView(cls: cls)
+            if let detail {
+                NavigationStack {
+                    HeaderView(cls: detail)
+                }
+                .presentationDetents([.large])
             }
-            .presentationDetents([.large])
+        }
+        .task(id: summary.name) {
+            isLoading = true
+            detail = await store.loadDetail(for: summary.name)
+            isLoading = false
         }
     }
 
@@ -62,16 +73,18 @@ struct ClassDetailView: View {
 
     @ViewBuilder private var infoSection: some View {
         Section("Overview") {
-            LabeledContent("Class", value: cls.name)
-            LabeledContent("Superclass", value: cls.superclassName ?? "root")
-            LabeledContent("Image", value: cls.bundleName)
-            LabeledContent("Instance size", value: "\(cls.instanceSize) bytes")
-            LabeledContent("Methods", value: "\(cls.methodCount)")
-            LabeledContent("Source", value: cls.isSystem ? "System" : "User")
+            LabeledContent("Class", value: summary.name)
+            LabeledContent("Superclass", value: summary.superclassName ?? "root")
+            LabeledContent("Image", value: summary.bundleName)
+            LabeledContent("Methods", value: "\(summary.methodCount)")
+            LabeledContent("Source", value: summary.isSystem ? "System" : "User")
+            if let detail {
+                LabeledContent("Instance size", value: "\(detail.instanceSize) bytes")
+            }
         }
 
         Section("Superclass chain") {
-            ForEach(Array(cls.superclassChain.enumerated()), id: \.offset) { idx, name in
+            ForEach(Array(chain.enumerated()), id: \.offset) { idx, name in
                 HStack {
                     Text(String(repeating: "  ", count: idx))
                     Image(systemName: "arrow.turn.down.right")
@@ -79,14 +92,14 @@ struct ClassDetailView: View {
                         .foregroundStyle(.secondary)
                     Text(name)
                         .font(.system(.subheadline, design: .monospaced))
-                        .foregroundStyle(name == cls.name ? Color.cyan : Color.primary)
+                        .foregroundStyle(name == summary.name ? Color.cyan : Color.primary)
                 }
             }
         }
 
-        if !cls.protocols.isEmpty {
+        if let detail, !detail.protocols.isEmpty {
             Section("Protocols") {
-                ForEach(cls.protocols) { p in
+                ForEach(detail.protocols) { p in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(p.name).font(.system(.subheadline, design: .monospaced))
                         if !p.inherited.isEmpty {
@@ -100,69 +113,107 @@ struct ClassDetailView: View {
         }
 
         Section("Image path") {
-            Text(cls.imagePath)
+            Text(summary.imagePath)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
+
+        if isLoading {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Loading detail…").foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     @ViewBuilder private var ivarsSection: some View {
-        if cls.ivars.isEmpty {
-            Section { Text("No instance variables.").foregroundStyle(.secondary) }
-        } else {
-            Section("Instance variables (\(cls.ivars.count))") {
-                ForEach(cls.ivars) { iv in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(iv.cType) \(iv.name)")
-                            .font(.system(.subheadline, design: .monospaced))
-                        Text("offset \(iv.offset) · \(iv.typeEncoding)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+        if let detail {
+            if detail.ivars.isEmpty {
+                Section { Text("No instance variables.").foregroundStyle(.secondary) }
+            } else {
+                Section("Instance variables (\(detail.ivars.count))") {
+                    ForEach(detail.ivars) { iv in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(iv.cType) \(iv.name)")
+                                .font(.system(.subheadline, design: .monospaced))
+                            Text("offset \(iv.offset) · \(iv.typeEncoding)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
             }
+        } else {
+            loadingSection
         }
     }
 
     @ViewBuilder private var methodsSection: some View {
-        if !cls.instanceMethods.isEmpty {
-            Section("Instance methods (\(cls.instanceMethods.count))") {
-                ForEach(cls.instanceMethods) { m in
-                    MethodRow(m: m)
+        if let detail {
+            if !detail.instanceMethods.isEmpty {
+                Section("Instance methods (\(detail.instanceMethods.count))") {
+                    ForEach(detail.instanceMethods) { m in
+                        MethodRow(m: m)
+                    }
                 }
             }
-        }
-        if !cls.classMethods.isEmpty {
-            Section("Class methods (\(cls.classMethods.count))") {
-                ForEach(cls.classMethods) { m in
-                    MethodRow(m: m)
+            if !detail.classMethods.isEmpty {
+                Section("Class methods (\(detail.classMethods.count))") {
+                    ForEach(detail.classMethods) { m in
+                        MethodRow(m: m)
+                    }
                 }
             }
-        }
-        if cls.methodCount == 0 {
-            Section { Text("No methods.").foregroundStyle(.secondary) }
+            if detail.methodCount == 0 {
+                Section { Text("No methods.").foregroundStyle(.secondary) }
+            }
+        } else {
+            loadingSection
         }
     }
 
     @ViewBuilder private var propsSection: some View {
-        if cls.properties.isEmpty {
-            Section { Text("No properties.").foregroundStyle(.secondary) }
-        } else {
-            Section("Properties (\(cls.properties.count))") {
-                ForEach(cls.properties) { p in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(p.cType)
-                            .font(.system(.subheadline, design: .monospaced))
-                        Text(p.attributes)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+        if let detail {
+            if detail.properties.isEmpty {
+                Section { Text("No properties.").foregroundStyle(.secondary) }
+            } else {
+                Section("Properties (\(detail.properties.count))") {
+                    ForEach(detail.properties) { p in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(p.cType)
+                                .font(.system(.subheadline, design: .monospaced))
+                            Text(p.attributes)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
             }
+        } else {
+            loadingSection
         }
+    }
+
+    @ViewBuilder private var loadingSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Loading…").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var runtimeChain: [String] {
+        RuntimeBridge.superclassChain(of: summary.name)
+    }
+
+    private var chain: [String] {
+        detail?.superclassChain ?? runtimeChain
     }
 }
 

@@ -2,7 +2,8 @@
 //  ContentView.swift
 //  BreakDumper
 //
-//  Root tab shell. Three surfaces: frameworks, all classes, stats/export.
+//  Root tab shell. Operates on lightweight ClassSummary rows; full detail is
+//  loaded lazily in ClassDetailView.
 //
 
 import SwiftUI
@@ -23,7 +24,7 @@ struct ContentView: View {
         }
         .tint(.cyan)
         .task {
-            if store.classes.isEmpty {
+            if store.summaries.isEmpty {
                 store.rescan()
             }
         }
@@ -36,7 +37,7 @@ struct FrameworksView: View {
     @EnvironmentObject private var store: DumpStore
     @State private var query = ""
 
-    private var filtered: [FrameworkDump] {
+    private var filtered: [FrameworkSummary] {
         guard !query.isEmpty else { return store.frameworks }
         let q = query.lowercased()
         return store.frameworks.filter { $0.displayName.lowercased().contains(q) }
@@ -76,7 +77,7 @@ struct FrameworksView: View {
 }
 
 private struct FrameworkRow: View {
-    let fw: FrameworkDump
+    let fw: FrameworkSummary
 
     var body: some View {
         HStack(spacing: 14) {
@@ -108,17 +109,17 @@ struct AllClassesView: View {
     @EnvironmentObject private var store: DumpStore
     @State private var query = ""
 
-    private var results: [ClassDump] {
-        guard !query.isEmpty else { return store.classes }
+    private var results: [ClassSummary] {
+        guard !query.isEmpty else { return store.summaries }
         let q = query.lowercased()
-        return store.classes.filter { $0.name.lowercased().contains(q) }
+        return store.summaries.filter { $0.name.lowercased().contains(q) }
     }
 
     var body: some View {
         NavigationStack {
             List(results) { cls in
                 NavigationLink {
-                    ClassDetailView(cls: cls)
+                    ClassDetailView(summary: cls)
                 } label: {
                     ClassRow(cls: cls)
                 }
@@ -146,7 +147,7 @@ struct AllClassesView: View {
 }
 
 struct ClassRow: View {
-    let cls: ClassDump
+    let cls: ClassSummary
 
     var body: some View {
         HStack(spacing: 12) {
@@ -175,10 +176,10 @@ struct ClassRow: View {
 
 struct ClassListView: View {
     let title: String
-    let classes: [ClassDump]
+    let classes: [ClassSummary]
     @State private var query = ""
 
-    private var results: [ClassDump] {
+    private var results: [ClassSummary] {
         guard !query.isEmpty else { return classes }
         let q = query.lowercased()
         return classes.filter { $0.name.lowercased().contains(q) }
@@ -187,7 +188,7 @@ struct ClassListView: View {
     var body: some View {
         List(results) { cls in
             NavigationLink {
-                ClassDetailView(cls: cls)
+                ClassDetailView(summary: cls)
             } label: {
                 ClassRow(cls: cls)
             }

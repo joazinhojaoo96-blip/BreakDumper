@@ -17,7 +17,8 @@ JSON or a `.h` bundle. Ships a Frida sidecar for dumping *other* processes
 - System vs user class filter
 - Live search across classes and frameworks
 - Header generation (`.h`) per class, shareable
-- Full snapshot export to JSON (device + OS metadata included)
+- Full snapshot export to JSON Lines (one class per line, flat memory) with
+  device + OS metadata included
 - Frida script to dump any process on a jailbroken device
 
 ## Screens

@@ -2,7 +2,8 @@
 //  StatsView.swift
 //  BreakDumper
 //
-//  Snapshot stats, filter control, and export (JSON + headers folder).
+//  Snapshot stats, filter control, and streaming export (JSONL + headers).
+//  Exports run off the main thread with flat memory (one class at a time).
 //
 
 import SwiftUI
@@ -18,7 +19,7 @@ struct StatsView: View {
         NavigationStack {
             List {
                 Section("Runtime") {
-                    metric("Classes", "\(store.classes.count)")
+                    metric("Classes", "\(store.totalClasses)")
                     metric("Methods", "\(store.totalMethods)")
                     metric("Frameworks", "\(store.frameworks.count)")
                     metric("System classes", "\(store.systemCount)")
@@ -46,18 +47,18 @@ struct StatsView: View {
 
                 Section("Export") {
                     Button {
-                        exportJSON()
+                        exportJSONL()
                     } label: {
-                        Label("Export full dump (JSON)", systemImage: "curlybraces")
+                        Label("Export full dump (JSONL)", systemImage: "curlybraces")
                     }
-                    .disabled(busy || store.classes.isEmpty)
+                    .disabled(busy || store.summaries.isEmpty)
 
                     Button {
                         exportHeaders()
                     } label: {
                         Label("Export headers (.h bundle)", systemImage: "doc.text")
                     }
-                    .disabled(busy || store.classes.isEmpty)
+                    .disabled(busy || store.summaries.isEmpty)
                 }
 
                 if let err = store.errorText {
@@ -87,27 +88,34 @@ struct StatsView: View {
         }
     }
 
-    private func exportJSON() {
+    private func exportJSONL() {
         busy = true
-        let store = self.store
-        Task { @MainActor in
-            if let url = store.jsonFile() {
+        let summaries = store.summaries
+        let includeSystem = store.includeSystem
+        Task {
+            let url = await Task.detached(priority: .userInitiated) {
+                try? Exporter.writeJSONL(summaries: summaries, includeSystem: includeSystem)
+            }.value
+            busy = false
+            if let url {
                 shareItems = [url]
                 showShare = true
             }
-            busy = false
         }
     }
 
     private func exportHeaders() {
         busy = true
-        let store = self.store
-        Task { @MainActor in
-            if let dir = store.headersFolder() {
+        let names = store.summaries.map(\.name)
+        Task {
+            let dir = await Task.detached(priority: .userInitiated) {
+                try? HeaderGenerator.writeAll(names: names)
+            }.value
+            busy = false
+            if let dir {
                 shareItems = [dir]
                 showShare = true
             }
-            busy = false
         }
     }
 }

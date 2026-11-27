@@ -2,8 +2,8 @@
 //  DumpStore.swift
 //  BreakDumper
 //
-//  Observable state for the app: scan results, framework groups, filtering.
-//  Scanning runs off the main thread; results are published back on main.
+//  Holds lightweight class summaries for the UI, and loads full per-class
+//  detail on demand (with a small cache). Scanning is off the main thread.
 //
 
 import Foundation
@@ -12,19 +12,24 @@ import SwiftUI
 @MainActor
 final class DumpStore: ObservableObject {
 
-    @Published private(set) var classes: [ClassDump] = []
-    @Published private(set) var frameworks: [FrameworkDump] = []
+    @Published private(set) var summaries: [ClassSummary] = []
+    @Published private(set) var frameworks: [FrameworkSummary] = []
     @Published private(set) var isScanning = false
     @Published private(set) var lastScan: Date?
+    @Published private(set) var isExporting = false
     @Published var includeSystem = true
     @Published var errorText: String?
 
-    var totalMethods: Int {
-        classes.reduce(0) { $0 + $1.methodCount }
-    }
+    private var detailCache: [String: ClassDump] = [:]
 
-    var systemCount: Int { classes.filter { $0.isSystem }.count }
-    var userCount: Int { classes.filter { !$0.isSystem }.count }
+    var totalClasses: Int { summaries.count }
+    var totalMethods: Int {
+        summaries.reduce(0) { $0 + $1.methodCount }
+    }
+    var systemCount: Int { summaries.filter { $0.isSystem }.count }
+    var userCount: Int { summaries.filter { !$0.isSystem }.count }
+
+    // MARK: - Scan
 
     func rescan() {
         guard !isScanning else { return }
@@ -32,29 +37,41 @@ final class DumpStore: ObservableObject {
         let includeSystem = self.includeSystem
 
         Task.detached(priority: .userInitiated) {
-            let scanned = RuntimeScanner.scan(includeSystem: includeSystem)
-            let grouped = RuntimeScanner.group(scanned)
+            let scanned = RuntimeScanner.scanSummaries(includeSystem: includeSystem)
+            let grouped = RuntimeScanner.groupSummaries(scanned)
             await MainActor.run {
-                self.classes = scanned
+                self.summaries = scanned
                 self.frameworks = grouped
+                self.detailCache.removeAll(keepingCapacity: true)
                 self.isScanning = false
                 self.lastScan = Date()
             }
         }
     }
 
-    func applySystemFilter() {
-        rescan()
+    // MARK: - Detail (lazy)
+
+    func cachedDetail(for name: String) -> ClassDump? {
+        detailCache[name]
     }
 
-    func classByID(_ name: String) -> ClassDump? {
-        classes.first { $0.name == name }
+    func loadDetail(for name: String) async -> ClassDump? {
+        if let cached = detailCache[name] { return cached }
+        let dump = await Task.detached(priority: .userInitiated) {
+            RuntimeScanner.detail(for: name)
+        }.value
+        if let dump { detailCache[name] = dump }
+        return dump
     }
 
-    func jsonFile() -> URL? {
+    // MARK: - Export
+
+    func exportJSONL() -> URL? {
         do {
-            let snap = Exporter.snapshot(from: classes, frameworks: frameworks, includeSystem: includeSystem)
-            return try Exporter.jsonURL(for: snap)
+            return try Exporter.writeJSONL(
+                summaries: summaries,
+                includeSystem: includeSystem
+            )
         } catch {
             errorText = error.localizedDescription
             return nil
@@ -63,7 +80,7 @@ final class DumpStore: ObservableObject {
 
     func headersFolder() -> URL? {
         do {
-            return try HeaderGenerator.writeAll(classes)
+            return try HeaderGenerator.writeAll(names: summaries.map(\.name))
         } catch {
             errorText = error.localizedDescription
             return nil

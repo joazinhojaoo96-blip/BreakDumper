@@ -2,7 +2,9 @@
 //  Exporter.swift
 //  BreakDumper
 //
-//  Encodes snapshots to JSON on disk and builds temp files for the share sheet.
+//  Streaming export. Writes JSON Lines: one metadata object, then one full
+//  ClassDump per line. Builds a single class at a time under autoreleasepool,
+//  so memory stays flat no matter how many classes are dumped.
 //
 
 import Foundation
@@ -10,29 +12,43 @@ import Darwin
 
 enum Exporter {
 
-    static func snapshot(from classes: [ClassDump],
-                         frameworks: [FrameworkDump],
-                         includeSystem: Bool) -> DumpSnapshot {
-        let totalMethods = classes.reduce(0) { $0 + $1.methodCount }
-        return DumpSnapshot(
+    static func writeJSONL(summaries: [ClassSummary],
+                           includeSystem: Bool,
+                           outputURL: URL? = nil) throws -> URL {
+        let url = outputURL ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("BreakDumper-\(Int(Date().timeIntervalSince1970)).jsonl")
+
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+
+        let meta = DumpMeta(
             generatedAt: Date(),
             deviceModel: deviceModel(),
             osVersion: deviceOS(),
             includeSystem: includeSystem,
-            totalClasses: classes.count,
-            totalMethods: totalMethods,
-            frameworks: frameworks
+            totalClasses: summaries.count
         )
-    }
+        let metaEncoder = JSONEncoder()
+        metaEncoder.dateEncodingStrategy = .iso8601
+        metaEncoder.outputFormatting = [.withoutEscapingSlashes]
+        var head = try metaEncoder.encode(meta)
+        head.append(0x0A)
+        handle.write(head)
 
-    static func jsonURL(for snapshot: DumpSnapshot) throws -> URL {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(snapshot)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("BreakDumper-\(Int(Date().timeIntervalSince1970)).json")
-        try data.write(to: url, options: .atomic)
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+
+        for summary in summaries {
+            autoreleasepool {
+                guard let dump = RuntimeScanner.detail(for: summary.name) else { return }
+                if let data = try? encoder.encode(dump) {
+                    var line = data
+                    line.append(0x0A)
+                    handle.write(line)
+                }
+            }
+        }
         return url
     }
 
