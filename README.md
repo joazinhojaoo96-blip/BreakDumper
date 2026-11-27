@@ -10,7 +10,9 @@ JSON or a `.h` bundle. Ships a Frida sidecar for dumping *other* processes
 
 ## Features
 
-- Full class scan via `objc_getClassList`
+- Full class scan via `objc_getClassList` (launch-safe summaries)
+- Deep member search across selectors, ivars, properties and protocols,
+  streaming one class at a time with flat memory
 - Per class: superclass chain, protocols, ivars (+ offsets), properties,
   instance + class methods with reconstructed signatures and IMP addresses
 - Framework grouping by Mach-O image (`class_getImageName`)
@@ -73,7 +75,9 @@ BreakDumper/
     DumpStore.swift             observable state
   Views/
     ContentView.swift           tabs, framework list, class list
+    ClassListView.swift           per-framework list
     ClassDetailView.swift       per-class detail + sections
+    MemberSearchView.swift      deep member search (selectors/ivars/props)
     HeaderView.swift            header preview + share
     StatsView.swift             stats + export
     ActivityView.swift          share sheet bridge
