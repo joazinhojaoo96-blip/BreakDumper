@@ -6,23 +6,49 @@
 //
 //  Two sinks:
 //   - a plain text file in Documents/boot.log, flushed on every stage
-//   - stderr / os_log, for Console.app when the device is attached
+//   - stderr, for Console.app when the device is attached
 //
-//  Signal handlers use only async-signal-safe calls (open/write/close).
-//  No Foundation, no allocation, no locks inside a signal handler.
+//  Signal handlers use only async-signal-safe calls (write(2)).
+//  The uncaught-exception handler is a top-level C function so it can be
+//  installed as a function pointer (closures with context are not allowed).
 //
 
 import Foundation
 import Darwin
 
-// MARK: - Async-signal-safe core
+// MARK: - Global state (no captures allowed in C function pointers)
 
 private var gLogFD: Int32 = -1
 private var gLogPath = [CChar](repeating: 0, count: 1024)
+private let gLineLock = NSLock()
 
-/// Called from C signal handlers. write(2) is async-signal-safe; Foundation
-/// and Swift string formatting are not, so the message is a StaticString.
-private func bd_signal_write(_ text: StaticString) {
+// MARK: - Core writer (callable from C-function-pointer handlers)
+
+private func bdWriteLine(_ message: String) {
+    let stamp = ISO8601DateFormatter().string(from: Date())
+    let line = "[\(stamp)] \(message)\n"
+
+    gLineLock.lock()
+    defer { gLineLock.unlock() }
+
+    if gLogFD >= 0, let data = line.data(using: .utf8) {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = write(gLogFD, base.advanced(by: written), raw.count - written)
+                if n <= 0 { break }
+                written += n
+            }
+        }
+    }
+    fputs(line, stderr)
+    fflush(stderr)
+}
+
+// MARK: - Async-signal-safe writer
+
+private func bdSignalWrite(_ text: StaticString) {
     let fd = gLogFD
     guard fd >= 0 else { return }
     text.withUTF8Buffer { buf in
@@ -30,12 +56,21 @@ private func bd_signal_write(_ text: StaticString) {
     }
 }
 
-private func bd_signal_segv(_: Int32) { bd_signal_write("SIGNAL SIGSEGV\n") }
-private func bd_signal_bus(_: Int32)  { bd_signal_write("SIGNAL SIGBUS\n") }
-private func bd_signal_abrt(_: Int32) { bd_signal_write("SIGNAL SIGABRT\n") }
-private func bd_signal_ill(_: Int32)  { bd_signal_write("SIGNAL SIGILL\n") }
-private func bd_signal_fpe(_: Int32)  { bd_signal_write("SIGNAL SIGFPE\n") }
-private func bd_signal_pipe(_: Int32) { bd_signal_write("SIGNAL SIGPIPE\n") }
+private func bd_signal_segv(_: Int32) { bdSignalWrite("SIGNAL SIGSEGV\n") }
+private func bd_signal_bus(_: Int32)  { bdSignalWrite("SIGNAL SIGBUS\n") }
+private func bd_signal_abrt(_: Int32) { bdSignalWrite("SIGNAL SIGABRT\n") }
+private func bd_signal_ill(_: Int32)  { bdSignalWrite("SIGNAL SIGILL\n") }
+private func bd_signal_fpe(_: Int32)  { bdSignalWrite("SIGNAL SIGFPE\n") }
+private func bd_signal_pipe(_: Int32) { bdSignalWrite("SIGNAL SIGPIPE\n") }
+
+// MARK: - Uncaught exception handler (top-level, no context)
+
+private func bdExceptionHandler(_ ex: NSException) {
+    let reason = ex.reason ?? "(no reason)"
+    let symbols = ex.callStackSymbols.prefix(12).joined(separator: "\n  ")
+    bdWriteLine("EXCEPTION \(ex.name) | \(reason)\n  \(symbols)")
+    bdSignalWrite("UNCAUGHT EXCEPTION\n")
+}
 
 // MARK: - Logger
 
@@ -43,7 +78,6 @@ enum BootLogger {
 
     private static let installedLock = NSLock()
     private static var installed = false
-    private static let lineLock = NSLock()
 
     static var logURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -71,12 +105,7 @@ enum BootLogger {
             _ = fcntl(gLogFD, F_SETFD, FD_CLOEXEC)
         }
 
-        NSSetUncaughtExceptionHandler { ex in
-            let reason = ex.reason ?? "(no reason)"
-            let symbols = ex.callStackSymbols.prefix(12).joined(separator: "\n  ")
-            log("EXCEPTION \(ex.name) | \(reason)\n  \(symbols)")
-            bd_signal_write("UNCAUGHT EXCEPTION\n")
-        }
+        NSSetUncaughtExceptionHandler(bdExceptionHandler)
 
         signal(SIGSEGV, bd_signal_segv)
         signal(SIGBUS,  bd_signal_bus)
@@ -90,24 +119,7 @@ enum BootLogger {
 
     /// Append one line to the log and mirror it to stderr.
     static func log(_ message: String) {
-        let stamp = ISO8601DateFormatter().string(from: Date())
-        let line = "[\(stamp)] \(message)\n"
-        lineLock.lock()
-        defer { lineLock.unlock() }
-
-        if gLogFD >= 0, let data = line.data(using: .utf8) {
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var written = 0
-                while written < raw.count {
-                    let n = write(gLogFD, base.advanced(by: written), raw.count - written)
-                    if n <= 0 { break }
-                    written += n
-                }
-            }
-        }
-        fputs(line, stderr)
-        fflush(stderr)
+        bdWriteLine(message)
     }
 
     /// Current log text, for the in-app diagnostics screen.
