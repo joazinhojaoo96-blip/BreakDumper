@@ -42,7 +42,7 @@ enum RuntimeScanner {
         classes.reserveCapacity(Int(real))
 
         for i in 0..<Int(real) {
-            let cls = buffer[i]
+            let cls: AnyClass = buffer[i]
             let image = imagePath(for: cls)
             let system = isSystem(image)
             if !includeSystem && system { continue }
@@ -113,7 +113,7 @@ enum RuntimeScanner {
     private static func protocols(of cls: AnyClass) -> [ProtocolDump] {
         var count: UInt32 = 0
         guard let list = class_copyProtocolList(cls, &count) else { return [] }
-        defer { free(list) }
+        defer { free(unsafeBitCast(list, to: UnsafeMutableRawPointer.self)) }
         var out: [ProtocolDump] = []
         for i in 0..<Int(count) {
             let p = list[i]
@@ -123,7 +123,7 @@ enum RuntimeScanner {
                 for j in 0..<Int(pc) {
                     inherited.append(String(cString: protocol_getName(parents[j])))
                 }
-                free(parents)
+                free(unsafeBitCast(parents, to: UnsafeMutableRawPointer.self))
             }
             out.append(ProtocolDump(name: String(cString: protocol_getName(p)),
                                     inherited: inherited))
@@ -157,8 +157,10 @@ enum RuntimeScanner {
         var out: [PropertyDump] = []
         for i in 0..<Int(count) {
             let p = list[i]
-            let name = String(cString: property_getName(p))
-            let attrs = String(cString: property_getAttributes(p))
+            guard let namePtr = property_getName(p),
+                  let attrPtr = property_getAttributes(p) else { continue }
+            let name = String(cString: namePtr)
+            let attrs = String(cString: attrPtr)
             out.append(PropertyDump(name: name, attributes: attrs,
                                     cType: ObjCTypeParser.propertyDeclaration(attributes: attrs, name: name)))
         }
@@ -166,7 +168,7 @@ enum RuntimeScanner {
     }
 
     private static func methods(of cls: AnyClass, classMethods: Bool) -> [MethodDump] {
-        let target: AnyClass? = classMethods ? (object_getClass(cls) as? AnyClass) : cls
+        let target: AnyClass? = classMethods ? object_getClass(cls) : cls
         guard let t = target else { return [] }
 
         var count: UInt32 = 0
@@ -178,9 +180,8 @@ enum RuntimeScanner {
             let m = list[i]
             let sel = NSStringFromSelector(method_getName(m))
             let enc = method_getTypeEncoding(m).map { String(cString: $0) } ?? ""
-            let impPtr = method_getImplementation(m)
-            let imp = String(format: "0x%016lx",
-                             UInt(bitPattern: unsafeBitCast(impPtr, to: UInt.self)))
+            let impBits = unsafeBitCast(method_getImplementation(m), to: UInt.self)
+            let imp = String(format: "0x%016lx", impBits)
             out.append(MethodDump(
                 selector: sel,
                 typeEncoding: enc,
