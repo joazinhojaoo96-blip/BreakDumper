@@ -19,6 +19,9 @@ struct ContentView: View {
             AllClassesView()
                 .tabItem { Label("Classes", systemImage: "list.bullet.rectangle") }
 
+            MemberSearchView()
+                .tabItem { Label("Members", systemImage: "magnifyingglass") }
+
             StatsView()
                 .tabItem { Label("Stats", systemImage: "chart.bar.xaxis") }
         }

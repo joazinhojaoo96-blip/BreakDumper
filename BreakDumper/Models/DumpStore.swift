@@ -17,6 +17,9 @@ final class DumpStore: ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var lastScan: Date?
     @Published private(set) var isExporting = false
+    @Published private(set) var memberResults: [MemberMatch] = []
+    @Published private(set) var isDeepSearching = false
+    @Published private(set) var deepProgress: Double = 0
     @Published var includeSystem = true
     @Published var errorText: String?
 
@@ -65,6 +68,28 @@ final class DumpStore: ObservableObject {
     }
 
     // MARK: - Export
+
+    func deepSearch(query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !isDeepSearching else { return }
+        isDeepSearching = true
+        deepProgress = 0
+        memberResults = []
+        let summaries = self.summaries
+
+        Task.detached(priority: .userInitiated) {
+            let results = RuntimeScanner.searchMembers(query: q, summaries: summaries) { done, total in
+                Task { @MainActor [weak self] in
+                    self?.deepProgress = total > 0 ? Double(done) / Double(total) : 0
+                }
+            }
+            await MainActor.run {
+                self.memberResults = results
+                self.deepProgress = 1
+                self.isDeepSearching = false
+            }
+        }
+    }
 
     func exportJSONL() -> URL? {
         do {

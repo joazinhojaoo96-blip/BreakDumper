@@ -95,3 +95,13 @@ struct DumpMeta: Codable {
     let includeSystem: Bool
     let totalClasses: Int
 }
+
+// MARK: - Deep search match
+
+struct MemberMatch: Identifiable, Hashable {
+    var id: String { "\(className)|\(kind)|\(name)" }
+    let className: String
+    let kind: String
+    let name: String
+    let detail: String
+}

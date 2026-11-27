@@ -219,6 +219,57 @@ enum RuntimeScanner {
         }
         return out.sorted { $0.selector < $1.selector }
     }
+
+    // MARK: - Deep search (streaming, memory-flat)
+
+    /// Search selectors, ivars, properties and protocols across all classes.
+    /// Builds one class at a time under autoreleasepool; caps matches to keep
+    /// memory bounded. Progress reports every 25 classes.
+    static func searchMembers(query: String,
+                              summaries: [ClassSummary],
+                              cap: Int = 5000,
+                              onProgress: @escaping (Int, Int) -> Void) -> [MemberMatch] {
+        let q = query.lowercased()
+        guard !q.isEmpty else { return [] }
+
+        var matches: [MemberMatch] = []
+        let total = summaries.count
+
+        for (i, s) in summaries.enumerated() {
+            if matches.count >= cap { break }
+            autoreleasepool {
+                guard let d = detail(for: s.name) else { return }
+
+                for m in d.instanceMethods where m.selector.lowercased().contains(q) {
+                    matches.append(MemberMatch(className: d.name, kind: "method",
+                                               name: m.selector, detail: m.signature))
+                    if matches.count >= cap { return }
+                }
+                for m in d.classMethods where m.selector.lowercased().contains(q) {
+                    matches.append(MemberMatch(className: d.name, kind: "class-method",
+                                               name: m.selector, detail: m.signature))
+                    if matches.count >= cap { return }
+                }
+                for iv in d.ivars where iv.name.lowercased().contains(q) {
+                    matches.append(MemberMatch(className: d.name, kind: "ivar",
+                                               name: iv.name, detail: iv.cType))
+                }
+                for p in d.properties where p.name.lowercased().contains(q) {
+                    matches.append(MemberMatch(className: d.name, kind: "property",
+                                               name: p.name, detail: p.cType))
+                }
+                for pr in d.protocols where pr.name.lowercased().contains(q) {
+                    matches.append(MemberMatch(className: d.name, kind: "protocol",
+                                               name: pr.name, detail: pr.inherited.joined(separator: ", ")))
+                }
+            }
+            let done = i + 1
+            if done % 25 == 0 || done == total {
+                onProgress(done, total)
+            }
+        }
+        return matches
+    }
 }
 
 // MARK: - Live bridge for superclass walks
