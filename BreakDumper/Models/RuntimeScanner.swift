@@ -7,8 +7,8 @@
 //     counts). Small memory, fast, safe to run at launch.
 //   - detail(for:): full dump of ONE class, built on demand.
 //
-//  This avoids building the entire full model in RAM on launch, which is
-//  what gets the process killed (jetsam) on a real device.
+//  Every stage is logged to BootLogger. A bad class pointer or an unexpected
+//  runtime response produces a log line and a skip, not a process kill.
 //
 
 import Foundation
@@ -23,29 +23,50 @@ enum RuntimeScanner {
         "/System/iOSSupport/"
     ]
 
+    private static let maxClasses = 60_000
+    private static let maxChainDepth = 64
+
     // MARK: - Summary scan (launch-safe)
 
     static func scanSummaries(includeSystem: Bool) -> [ClassSummary] {
+        BootLogger.log("SCAN begin | includeSystem=\(includeSystem)")
+
         let count = objc_getClassList(nil, 0)
-        guard count > 0 else { return [] }
+        BootLogger.log("SCAN objc_getClassList count=\(count)")
+        guard count > 0, count <= maxClasses else {
+            BootLogger.log("SCAN abort | implausible class count \(count)")
+            return []
+        }
 
         let buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: Int(count))
         defer { buffer.deallocate() }
         let real = objc_getClassList(AutoreleasingUnsafeMutablePointer<AnyClass>(buffer), count)
+        guard real > 0, real <= count else {
+            BootLogger.log("SCAN abort | real count \(real)")
+            return []
+        }
+        BootLogger.log("SCAN enumerated \(real) objects")
 
         var out: [ClassSummary] = []
         out.reserveCapacity(Int(real))
 
         for i in 0..<Int(real) {
+            let className = safeName(buffer[i])
+            if i % 1000 == 0 {
+                BootLogger.log("SCAN progress \(i)/\(real) | \(className)")
+            }
             autoreleasepool {
-                let cls: AnyClass = buffer[i]
+                let cls = buffer[i]
+                guard !className.isEmpty else { return }
+
                 let image = imagePath(for: cls)
                 let system = isSystem(image)
                 if !includeSystem && system { return }
 
-                let superName = class_getSuperclass(cls).map { NSStringFromClass($0) }
+                let superName = class_getSuperclass(cls).flatMap { safeName($0) }
+
                 out.append(ClassSummary(
-                    name: NSStringFromClass(cls),
+                    name: className,
                     superclassName: superName,
                     imagePath: image,
                     bundleName: displayName(for: image),
@@ -55,7 +76,10 @@ enum RuntimeScanner {
                 ))
             }
         }
-        return out.sorted { $0.name < $1.name }
+
+        let sorted = out.sorted { $0.name < $1.name }
+        BootLogger.log("SCAN done | \(sorted.count) summaries")
+        return sorted
     }
 
     static func groupSummaries(_ classes: [ClassSummary]) -> [FrameworkSummary] {
@@ -65,7 +89,7 @@ enum RuntimeScanner {
             buckets[c.imagePath, default: []].append(c)
             systemByPath[c.imagePath] = c.isSystem
         }
-        return buckets.map { path, list in
+        let grouped = buckets.map { path, list in
             FrameworkSummary(
                 imagePath: path,
                 displayName: displayName(for: path),
@@ -74,23 +98,37 @@ enum RuntimeScanner {
             )
         }
         .sorted { $0.displayName.lowercased() < $1.displayName.lowercased() }
+        BootLogger.log("SCAN grouped | \(grouped.count) images")
+        return grouped
     }
 
     // MARK: - Full detail (on demand, one class)
 
     static func detail(for name: String) -> ClassDump? {
-        guard let cls = NSClassFromString(name) else { return nil }
+        BootLogger.log("DETAIL \(name)")
+        guard let cls = NSClassFromString(name) else {
+            BootLogger.log("DETAIL nil class | \(name)")
+            return nil
+        }
         return autoreleasepool { () -> ClassDump in
             let image = imagePath(for: cls)
             return dumpClass(cls, image: image, isSystem: isSystem(image))
         }
     }
 
+    // MARK: - Safe name resolution
+
+    private static func safeName(_ cls: AnyClass) -> String {
+        let name = NSStringFromClass(cls)
+        return name.isEmpty ? "<anonymous>" : name
+    }
+
     // MARK: - Image helpers
 
     static func imagePath(for cls: AnyClass) -> String {
         if let cstr = class_getImageName(cls) {
-            return String(cString: cstr)
+            let value = String(cString: cstr)
+            return value.isEmpty ? "unknown" : value
         }
         return "unknown"
     }
@@ -121,9 +159,9 @@ enum RuntimeScanner {
     // MARK: - Per-class dump (full)
 
     private static func dumpClass(_ cls: AnyClass, image: String, isSystem: Bool) -> ClassDump {
-        let superName = class_getSuperclass(cls).map { NSStringFromClass($0) }
+        let superName = class_getSuperclass(cls).flatMap { safeName($0) }
         return ClassDump(
-            name: NSStringFromClass(cls),
+            name: safeName(cls),
             superclassName: superName,
             imagePath: image,
             bundleName: displayName(for: image),
@@ -144,16 +182,18 @@ enum RuntimeScanner {
         var out: [ProtocolDump] = []
         for i in 0..<Int(count) {
             let p = list[i]
+            guard let namePtr = protocol_getName(p) else { continue }
             var inherited: [String] = []
             var pc: UInt32 = 0
             if let parents = protocol_copyProtocolList(p, &pc) {
+                defer { free(unsafeBitCast(parents, to: UnsafeMutableRawPointer.self)) }
                 for j in 0..<Int(pc) {
-                    inherited.append(String(cString: protocol_getName(parents[j])))
+                    if let parentName = protocol_getName(parents[j]) {
+                        inherited.append(String(cString: parentName))
+                    }
                 }
-                free(unsafeBitCast(parents, to: UnsafeMutableRawPointer.self))
             }
-            out.append(ProtocolDump(name: String(cString: protocol_getName(p)),
-                                    inherited: inherited))
+            out.append(ProtocolDump(name: String(cString: namePtr), inherited: inherited))
         }
         return out
     }
@@ -188,8 +228,11 @@ enum RuntimeScanner {
             guard let attrPtr = property_getAttributes(p) else { continue }
             let name = String(cString: namePtr)
             let attrs = String(cString: attrPtr)
-            out.append(PropertyDump(name: name, attributes: attrs,
-                                    cType: ObjCTypeParser.propertyDeclaration(attributes: attrs, name: name)))
+            out.append(PropertyDump(
+                name: name,
+                attributes: attrs,
+                cType: ObjCTypeParser.propertyDeclaration(attributes: attrs, name: name)
+            ))
         }
         return out
     }
@@ -222,15 +265,13 @@ enum RuntimeScanner {
 
     // MARK: - Deep search (streaming, memory-flat)
 
-    /// Search selectors, ivars, properties and protocols across all classes.
-    /// Builds one class at a time under autoreleasepool; caps matches to keep
-    /// memory bounded. Progress reports every 25 classes.
     static func searchMembers(query: String,
                               summaries: [ClassSummary],
                               cap: Int = 5000,
                               onProgress: @escaping (Int, Int) -> Void) -> [MemberMatch] {
         let q = query.lowercased()
         guard !q.isEmpty else { return [] }
+        BootLogger.log("SEARCH begin | q=\(q) | classes=\(summaries.count)")
 
         var matches: [MemberMatch] = []
         let total = summaries.count
@@ -260,7 +301,8 @@ enum RuntimeScanner {
                 }
                 for pr in d.protocols where pr.name.lowercased().contains(q) {
                     matches.append(MemberMatch(className: d.name, kind: "protocol",
-                                               name: pr.name, detail: pr.inherited.joined(separator: ", ")))
+                                               name: pr.name,
+                                               detail: pr.inherited.joined(separator: ", ")))
                 }
             }
             let done = i + 1
@@ -268,6 +310,7 @@ enum RuntimeScanner {
                 onProgress(done, total)
             }
         }
+        BootLogger.log("SEARCH done | \(matches.count) matches")
         return matches
     }
 }
@@ -279,9 +322,14 @@ enum RuntimeBridge {
         guard let cls = NSClassFromString(name) else { return [name] }
         var chain: [String] = []
         var current: AnyClass? = cls
-        while let c = current {
+        var depth = 0
+        while let c = current, depth < RuntimeScanner.maxChainDepth {
             chain.append(NSStringFromClass(c))
             current = class_getSuperclass(c)
+            depth += 1
+        }
+        if depth >= RuntimeScanner.maxChainDepth {
+            BootLogger.log("CHAIN depth cap hit | \(name)")
         }
         return chain.reversed()
     }

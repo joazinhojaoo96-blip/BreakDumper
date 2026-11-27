@@ -22,6 +22,9 @@ JSON or a `.h` bundle. Ships a Frida sidecar for dumping *other* processes
 - Full snapshot export to JSON Lines (one class per line, flat memory) with
   device + OS metadata included
 - Frida script to dump any process on a jailbroken device
+- Crash forensics: stage-by-stage `boot.log` in Documents, uncaught-exception
+  handler, signal handlers (SIGSEGV / SIGBUS / SIGABRT / SIGILL / SIGFPE),
+  readable in-app under **Stats → Diagnostics → Diagnostic log**
 
 ## Screens
 
@@ -29,7 +32,8 @@ JSON or a `.h` bundle. Ships a Frida sidecar for dumping *other* processes
 |-----|------|
 | Frameworks | Classes grouped by the dylib/framework they live in |
 | Classes | Flat searchable list, system/user marked |
-| Stats | Counts, device info, filter toggle, JSON + header export |
+| Members | Deep search over selectors, ivars, properties, protocols |
+| Stats | Counts, device info, filter toggle, JSON + header export, diagnostics |
 
 ## Build
 
@@ -43,14 +47,34 @@ open BreakDumper.xcodeproj
 The project uses a file-system-synchronized group, so any file you drop under
 `BreakDumper/` is compiled automatically — no manual target membership.
 
+## Diagnóstico de fechamento no launch
+
+O app grava cada estágio em `Documents/boot.log` **antes** de fazer qualquer
+trabalho pesado. Se ele fechar, o arquivo sobrevive:
+
+1. Abra o app (mesmo que feche).
+2. Reabra — **Stats → Diagnostics → Diagnostic log**.
+3. Toque em **Share log** e envie o texto.
+
+A última linha antes do fim diz exatamente onde parou: `APP init`,
+`WINDOW appeared`, `CONTENT task`, `LAUNCH task fired`, `SCAN dispatched`,
+`SCAN objc_getClassList count=…`, `SCAN progress N/M | Classe`, `SCAN done`.
+Se parar em `SCAN progress`, é uma classe específica; se parar antes, é
+instalação/assinatura.
+
+**Scan on launch** (Stats → Filter) pode ser desligado no device sem rebuild.
+Com ele off, o app abre com lista vazia e o scan roda só quando você toca em
+**Rescan runtime** — útil para isolar se o fechamento vem do scan.
+
 ## Entitlements (SideStore / anisette)
 
 `BreakDumper/BreakDumper.entitlements` declara
 `com.apple.developer.kernel.increased-memory-limit` e
-`com.apple.developer.kernel.extended-virtual-addressing` para dar folga extra
-de memória. O passo a passo de assinatura com SideStore + anisette server está
-em `tools/sidestore/README.md`. O app já roda sem eles por causa do scan
-lazy — os entitlements só aumentam o teto do jetsam.
+`com.apple.developer.kernel.extended-virtual-addressing`, mas **não está
+ligado no target**: entitlement de desenvolvedor sem conta Developer faz o
+hoje assinado falhar na inicialização. O passo a passo para habilitar manualmente
+no SideStore + anisette server está em `tools/sidestore/README.md`. O scan
+lazy já mantém o app de pé sem eles.
 
 ## Frida sidecar
 
@@ -77,6 +101,7 @@ BreakDumper/
   BreakDumperApp.swift          app entry
   Models/
     ObjCModels.swift            codable data model
+    BootLogger.swift            boot.log + signal/exception handlers
     ObjCTypeParser.swift        type encoding -> C type / signatures
     RuntimeScanner.swift        runtime enumeration + framework grouping
     HeaderGenerator.swift       .h generation
@@ -88,7 +113,8 @@ BreakDumper/
     ClassDetailView.swift       per-class detail + sections
     MemberSearchView.swift      deep member search (selectors/ivars/props)
     HeaderView.swift            header preview + share
-    StatsView.swift             stats + export
+    StatsView.swift             stats + export + diagnostics
+    DiagnosticsView.swift       on-device boot.log reader
     ActivityView.swift          share sheet bridge
   Assets.xcassets/
 tools/frida/objcdump.js         remote process dumper

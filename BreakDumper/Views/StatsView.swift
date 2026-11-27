@@ -37,12 +37,24 @@ struct StatsView: View {
                 Section("Filter") {
                     Toggle("Include system classes", isOn: $store.includeSystem)
                         .onChange(of: store.includeSystem) { _ in store.rescan() }
+                    Toggle("Scan on launch", isOn: $store.autoScanEnabled)
                     Button {
                         store.rescan()
                     } label: {
                         Label("Rescan runtime", systemImage: "arrow.clockwise")
                     }
                     .disabled(store.isScanning)
+                }
+
+                Section("Diagnostics") {
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("Diagnostic log", systemImage: "doc.text.magnifyingglass")
+                    }
+                    Text("boot.log in Documents survives a crash. Share it if the app closes again.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Export") {

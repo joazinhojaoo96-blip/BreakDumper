@@ -27,9 +27,8 @@ struct ContentView: View {
         }
         .tint(.cyan)
         .task {
-            if store.summaries.isEmpty {
-                store.rescan()
-            }
+            BootLogger.log("CONTENT task")
+            store.scanOnLaunchIfNeeded()
         }
     }
 }
