@@ -79,7 +79,7 @@ struct ClassDetailView: View {
                         .foregroundStyle(.secondary)
                     Text(name)
                         .font(.system(.subheadline, design: .monospaced))
-                        .foregroundStyle(name == cls.name ? .cyan : .primary)
+                        .foregroundStyle(name == cls.name ? Color.cyan : Color.primary)
                 }
             }
         }

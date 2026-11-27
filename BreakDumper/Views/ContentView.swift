@@ -151,7 +151,7 @@ struct ClassRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: cls.isSystem ? "lock.shield" : "lock.open")
-                .foregroundStyle(cls.isSystem ? .secondary : .green)
+                .foregroundStyle(cls.isSystem ? Color.secondary : Color.green)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(cls.name)
