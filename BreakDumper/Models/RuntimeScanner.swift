@@ -157,8 +157,8 @@ enum RuntimeScanner {
         var out: [PropertyDump] = []
         for i in 0..<Int(count) {
             let p = list[i]
-            guard let namePtr = property_getName(p),
-                  let attrPtr = property_getAttributes(p) else { continue }
+            let namePtr = property_getName(p)
+            guard let attrPtr = property_getAttributes(p) else { continue }
             let name = String(cString: namePtr)
             let attrs = String(cString: attrPtr)
             out.append(PropertyDump(name: name, attributes: attrs,
