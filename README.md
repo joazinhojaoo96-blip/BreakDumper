@@ -43,6 +43,15 @@ open BreakDumper.xcodeproj
 The project uses a file-system-synchronized group, so any file you drop under
 `BreakDumper/` is compiled automatically — no manual target membership.
 
+## Entitlements (SideStore / anisette)
+
+`BreakDumper/BreakDumper.entitlements` declara
+`com.apple.developer.kernel.increased-memory-limit` e
+`com.apple.developer.kernel.extended-virtual-addressing` para dar folga extra
+de memória. O passo a passo de assinatura com SideStore + anisette server está
+em `tools/sidestore/README.md`. O app já roda sem eles por causa do scan
+lazy — os entitlements só aumentam o teto do jetsam.
+
 ## Frida sidecar
 
 ```bash
