@@ -73,16 +73,16 @@ final class DumpStore: ObservableObject {
         let includeSystem = self.includeSystem
         BootLogger.log("SCAN dispatched")
 
-        Task.detached(priority: .userInitiated) { [weak self] in
+        let store = self
+        Task.detached(priority: .userInitiated) {
             let scanned = RuntimeScanner.scanSummaries(includeSystem: includeSystem)
             let grouped = RuntimeScanner.groupSummaries(scanned)
             await MainActor.run {
-                guard let self else { return }
-                self.summaries = scanned
-                self.frameworks = grouped
-                self.detailCache.removeAll(keepingCapacity: true)
-                self.isScanning = false
-                self.lastScan = Date()
+                store.summaries = scanned
+                store.frameworks = grouped
+                store.detailCache.removeAll(keepingCapacity: true)
+                store.isScanning = false
+                store.lastScan = Date()
                 BootLogger.log("SCAN published | \(scanned.count) classes")
             }
         }
@@ -113,17 +113,17 @@ final class DumpStore: ObservableObject {
         memberResults = []
         let summaries = self.summaries
 
-        Task.detached(priority: .userInitiated) { [weak self] in
+        let store = self
+        Task.detached(priority: .userInitiated) {
             let results = RuntimeScanner.searchMembers(query: q, summaries: summaries) { done, total in
-                Task { @MainActor [weak self] in
-                    self?.deepProgress = total > 0 ? Double(done) / Double(total) : 0
+                Task { @MainActor in
+                    store.deepProgress = total > 0 ? Double(done) / Double(total) : 0
                 }
             }
             await MainActor.run {
-                guard let self else { return }
-                self.memberResults = results
-                self.deepProgress = 1
-                self.isDeepSearching = false
+                store.memberResults = results
+                store.deepProgress = 1
+                store.isDeepSearching = false
             }
         }
     }

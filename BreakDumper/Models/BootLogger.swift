@@ -68,7 +68,7 @@ enum BootLogger {
                     if src[i] == 0 { break }
                 }
             }
-            fcntl(gLogFD, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(gLogFD, F_SETFD, FD_CLOEXEC)
         }
 
         NSSetUncaughtExceptionHandler { ex in

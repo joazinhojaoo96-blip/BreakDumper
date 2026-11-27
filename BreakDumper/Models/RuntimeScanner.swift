@@ -24,7 +24,7 @@ enum RuntimeScanner {
     ]
 
     private static let maxClasses = 60_000
-    private static let maxChainDepth = 64
+    static let maxChainDepth = 64
 
     // MARK: - Summary scan (launch-safe)
 
@@ -56,7 +56,7 @@ enum RuntimeScanner {
                 BootLogger.log("SCAN progress \(i)/\(real) | \(className)")
             }
             autoreleasepool {
-                let cls = buffer[i]
+                let cls: AnyClass = buffer[i]
                 guard !className.isEmpty else { return }
 
                 let image = imagePath(for: cls)
@@ -178,19 +178,18 @@ enum RuntimeScanner {
     private static func protocols(of cls: AnyClass) -> [ProtocolDump] {
         var count: UInt32 = 0
         guard let list = class_copyProtocolList(cls, &count) else { return [] }
-        defer { free(unsafeBitCast(list, to: UnsafeMutableRawPointer.self)) }
+        defer { free(UnsafeMutableRawPointer(list)) }
         var out: [ProtocolDump] = []
         for i in 0..<Int(count) {
             let p = list[i]
-            guard let namePtr = protocol_getName(p) else { continue }
+            let namePtr = protocol_getName(p)
             var inherited: [String] = []
             var pc: UInt32 = 0
             if let parents = protocol_copyProtocolList(p, &pc) {
-                defer { free(unsafeBitCast(parents, to: UnsafeMutableRawPointer.self)) }
+                defer { free(UnsafeMutableRawPointer(parents)) }
                 for j in 0..<Int(pc) {
-                    if let parentName = protocol_getName(parents[j]) {
-                        inherited.append(String(cString: parentName))
-                    }
+                    let parentName = protocol_getName(parents[j])
+                    inherited.append(String(cString: parentName))
                 }
             }
             out.append(ProtocolDump(name: String(cString: namePtr), inherited: inherited))
