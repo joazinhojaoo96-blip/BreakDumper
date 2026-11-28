@@ -62,6 +62,13 @@ A última linha antes do fim diz exatamente onde parou: `APP init`,
 Se parar em `SCAN progress`, é uma classe específica; se parar antes, é
 instalação/assinatura.
 
+**Runtime probe** (Stats → Runtime probe) lê `objc_getClassList` direto, sem
+filtro nem modelo. Mostra a contagem crua, a contagem devolvida, quantas
+classes têm imagem e os primeiros nomes. Se o probe der milhares e a lista
+estiver vazia, o defeito está no pipeline de resumos; se o probe der zero, o
+processo não tem registro Objective-C e o problema é instalação/assinatura.
+**Force rescan** ignora o flag de auto-scan e refaz a varredura na hora.
+
 **Scan on launch** (Stats → Filter) pode ser desligado no device sem rebuild.
 Com ele off, o app abre com lista vazia e o scan roda só quando você toca em
 **Rescan runtime** — útil para isolar se o fechamento vem do scan.

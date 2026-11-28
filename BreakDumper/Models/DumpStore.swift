@@ -27,8 +27,20 @@ final class DumpStore: ObservableObject {
     @Published var includeSystem = true
     @Published var errorText: String?
 
-    @Published var autoScanEnabled: Bool = UserDefaults.standard.object(forKey: "bd.autoScan") as? Bool ?? true {
+    @Published var autoScanEnabled: Bool = DumpStore.storedAutoScan {
         didSet { UserDefaults.standard.set(autoScanEnabled, forKey: "bd.autoScan") }
+    }
+
+    private static var storedAutoScan: Bool {
+        let defaults = UserDefaults.standard
+        let version = defaults.string(forKey: "bd.autoScanVersion") ?? ""
+        if version != "2" {
+            defaults.set(true, forKey: "bd.autoScan")
+            defaults.set("2", forKey: "bd.autoScanVersion")
+            BootLogger.log("AUTOSCAN reset to ON for schema v2")
+            return true
+        }
+        return defaults.object(forKey: "bd.autoScan") as? Bool ?? true
     }
 
     private var detailCache: [String: ClassDump] = [:]
@@ -86,6 +98,17 @@ final class DumpStore: ObservableObject {
                 BootLogger.log("SCAN published | \(scanned.count) classes")
             }
         }
+    }
+
+    /// Force a fresh scan even if a previous scan was interrupted or the
+    /// auto-scan preference was turned off in an earlier build.
+    func forceRescan() {
+        BootLogger.log("SCAN forced by user")
+        isScanning = false
+        summaries = []
+        frameworks = []
+        detailCache.removeAll(keepingCapacity: true)
+        rescan()
     }
 
     // MARK: - Detail (lazy)

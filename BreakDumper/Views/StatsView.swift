@@ -14,6 +14,7 @@ struct StatsView: View {
     @State private var shareItems: [Any] = []
     @State private var showShare = false
     @State private var busy = false
+    @State private var probe: RuntimeProbeResult?
 
     var body: some View {
         NavigationStack {
@@ -44,6 +45,47 @@ struct StatsView: View {
                         Label("Rescan runtime", systemImage: "arrow.clockwise")
                     }
                     .disabled(store.isScanning)
+                }
+
+                Section("Runtime probe") {
+                    Button {
+                        probe = RuntimeProbe.run()
+                    } label: {
+                        Label("Run raw runtime probe", systemImage: "waveform.path.ecg")
+                    }
+                    Button {
+                        store.forceRescan()
+                    } label: {
+                        Label("Force rescan", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    if let p = probe {
+                        metric("Raw classes", "\(p.rawCount)")
+                        metric("Returned", "\(p.returnedCount)")
+                        metric("With image", "\(p.withImage)")
+                        metric("Summaries", "\(store.summaries.count)")
+                        if p.rawCount == 0 {
+                            Text("Runtime reports zero classes. The process has no Objective-C class registry — reinstall/re-sign and check the boot.log.")
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                        } else if store.summaries.isEmpty {
+                            Text("Runtime has classes but the scan produced no rows. Check boot.log for SCAN progress and SCAN done.")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("Runtime and summary pipeline agree.")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        }
+                        if !p.names.isEmpty {
+                            DisclosureGroup("First classes") {
+                                ForEach(p.names, id: \.self) { name in
+                                    Text(name)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Section("Diagnostics") {

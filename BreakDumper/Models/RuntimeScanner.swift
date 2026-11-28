@@ -31,33 +31,47 @@ enum RuntimeScanner {
     static func scanSummaries(includeSystem: Bool) -> [ClassSummary] {
         BootLogger.log("SCAN begin | includeSystem=\(includeSystem)")
 
-        let count = objc_getClassList(nil, 0)
-        BootLogger.log("SCAN objc_getClassList count=\(count)")
-        guard count > 0, count <= maxClasses else {
-            BootLogger.log("SCAN abort | implausible class count \(count)")
+        var capacity = objc_getClassList(nil, 0)
+        BootLogger.log("SCAN objc_getClassList count=\(capacity)")
+        guard capacity > 0 else {
+            BootLogger.log("SCAN abort | runtime reports zero classes")
             return []
+        }
+        if capacity > maxClasses {
+            BootLogger.log("SCAN clamp \(capacity) -> \(maxClasses)")
+            capacity = Int32(maxClasses)
         }
 
-        let buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: Int(count))
-        defer { buffer.deallocate() }
-        let real = objc_getClassList(AutoreleasingUnsafeMutablePointer<AnyClass>(buffer), count)
-        guard real > 0, real <= count else {
-            BootLogger.log("SCAN abort | real count \(real)")
-            return []
+        // Retry with a bigger buffer if the runtime grew between calls.
+        var buffer: UnsafeMutablePointer<AnyClass>?
+        var real: Int32 = 0
+        for attempt in 0..<3 {
+            buffer?.deallocate()
+            buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: Int(capacity))
+            real = objc_getClassList(
+                AutoreleasingUnsafeMutablePointer<AnyClass>(buffer!), capacity
+            )
+            if real <= capacity { break }
+            BootLogger.log("SCAN retry \(attempt) | \(real) > \(capacity)")
+            capacity = real + 64
         }
+        guard let buf = buffer else { return [] }
+        defer { buf.deallocate() }
         BootLogger.log("SCAN enumerated \(real) objects")
 
         var out: [ClassSummary] = []
         out.reserveCapacity(Int(real))
+        var skipped = 0
 
         for i in 0..<Int(real) {
-            let className = safeName(buffer[i])
+            let cls: AnyClass = buf[i]
+            let rawName = NSStringFromClass(cls)
+            let className = rawName.isEmpty ? "<anonymous>" : rawName
             if i % 1000 == 0 {
                 BootLogger.log("SCAN progress \(i)/\(real) | \(className)")
             }
             autoreleasepool {
-                let cls: AnyClass = buffer[i]
-                guard !className.isEmpty else { return }
+                if rawName.isEmpty { skipped += 1; return }
 
                 let image = imagePath(for: cls)
                 let system = isSystem(image)
@@ -78,7 +92,7 @@ enum RuntimeScanner {
         }
 
         let sorted = out.sorted { $0.name < $1.name }
-        BootLogger.log("SCAN done | \(sorted.count) summaries")
+        BootLogger.log("SCAN done | \(sorted.count) summaries | skipped \(skipped) anonymous")
         return sorted
     }
 
@@ -106,14 +120,39 @@ enum RuntimeScanner {
 
     static func detail(for name: String) -> ClassDump? {
         BootLogger.log("DETAIL \(name)")
-        guard let cls = NSClassFromString(name) else {
-            BootLogger.log("DETAIL nil class | \(name)")
-            return nil
+        var cls = NSClassFromString(name)
+
+        // NSClassFromString misses dynamically registered and module-prefixed
+        // classes. Fall back to a direct runtime walk and match by name.
+        if cls == nil {
+            cls = classPointer(for: name)
+            if cls == nil {
+                BootLogger.log("DETAIL nil class | \(name)")
+                return nil
+            }
+            BootLogger.log("DETAIL resolved by pointer | \(name)")
         }
+
+        guard let resolved = cls else { return nil }
         return autoreleasepool { () -> ClassDump in
-            let image = imagePath(for: cls)
-            return dumpClass(cls, image: image, isSystem: isSystem(image))
+            let image = imagePath(for: resolved)
+            return dumpClass(resolved, image: image, isSystem: isSystem(image))
         }
+    }
+
+    private static func classPointer(for name: String) -> AnyClass? {
+        let count = objc_getClassList(nil, 0)
+        guard count > 0 else { return nil }
+        let buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: Int(count))
+        defer { buffer.deallocate() }
+        let real = objc_getClassList(
+            AutoreleasingUnsafeMutablePointer<AnyClass>(buffer), count
+        )
+        for i in 0..<Int(real) {
+            let cls = buffer[i]
+            if NSStringFromClass(cls) == name { return cls }
+        }
+        return nil
     }
 
     // MARK: - Safe name resolution
